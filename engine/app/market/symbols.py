@@ -21,11 +21,19 @@ def clean_trading_symbol(raw: str) -> str:
 
 
 def to_yahoo(trading_symbol: str, exchange: str) -> str:
-    """('RELIANCE', 'NSE') -> 'RELIANCE.NS'. Unknown exchanges default to NSE.
+    """('RELIANCE', 'NSE') -> 'RELIANCE.NS'. Pure numeric Indian codes (e.g. 531540)
+    are BSE scrip codes and default to '.BO' when exchange is blank/unknown.
     Namespaced symbols (MF:, CMDTY:, BOND:) pass through unchanged."""
     if is_namespaced(trading_symbol) or exchange.strip().upper() == "INTL":
         return trading_symbol.strip().upper()
-    return f"{clean_trading_symbol(trading_symbol)}{SUFFIX.get(exchange.strip().upper(), '.NS')}"
+    cleaned = clean_trading_symbol(trading_symbol)
+    ex = exchange.strip().upper()
+    if cleaned.isdigit() and ex not in ("NSE", "BSE"):
+        return f"{cleaned}.BO"
+    if cleaned.isdigit() and ex == "NSE":
+        # NSE never uses 5-6 digit numeric tickers; brokers sometimes tag BSE-only scrips as NSE
+        return f"{cleaned}.BO"
+    return f"{cleaned}{SUFFIX.get(ex, '.NS')}"
 
 
 def split(symbol: str) -> tuple[str, str]:

@@ -224,37 +224,87 @@ def _bars_json(bars) -> list[dict]:
 
 
 @router.get("/prices/{symbol}")
-async def prices(symbol: str, request: Request, days: int = Query(365, ge=5, le=3660),
-                 fetch: bool = Query(False, description="Untracked symbols: download once for this chart, without saving")):
+async def prices(symbol: str, request: Request, days: int = Query(365, ge=0, le=20000),
+                 fetch: bool = Query(False, description="Untracked symbols: download once for this chart, without saving"),
+                 source: Literal["auto", "archive"] = Query("auto", description="auto = primary cache/live + archive backup; archive = separate archive DB only")):
     """Daily closes for a chart.
 
     Held, watched and starred stocks (and the benchmark) are served from the
     local cache, which downloads only the missing days. Any other stock is
     served from whatever happens to be cached; with `fetch=true` it is
-    downloaded once for display and not stored, so no cache space is used."""
+    downloaded once for display and not stored, so no cache space is used.
+    `days=0` returns all available history. Falls back to `market_archive.sqlite3`
+    as backup if primary data is unavailable (or directly when `source=archive`)."""
     symbol = _symbol(symbol)
     fetcher = getattr(request.app.state, "price_fetcher", None)
+    arch_sm = getattr(request.app.state, "archive_sessionmaker", None)
+
+    def _archive_bars(s: Session, since_dt: date | None) -> tuple[list[dict], str]:
+        if arch_sm is None:
+            return [], ""
+        from app.market import archive_reader
+
+        inst = s.get(Instrument, symbol)
+        isin = inst.isin if inst else ""
+        with arch_sm() as arch:
+            if symbols.namespace(symbol) == "MF":
+                bars = archive_reader.amfi_nav_bars(arch, symbol, start=since_dt)
+                return bars, "amfi_archive" if bars else ""
+            if symbols.is_indian(symbol):
+                bars = archive_reader.bse_equity_bars(arch, symbol, isin=isin, start=since_dt)
+                return bars, "bse_archive" if bars else ""
+        return [], ""
 
     def run() -> dict:
         with request.app.state.sessionmaker() as s:
             ccy = fx.currencies(s, [symbol])[symbol]
-            since = date.today() - timedelta(days=days)
+            since = date.today() - timedelta(days=days) if days > 0 else None
+            if source == "archive":
+                arch_bars, arch_src = _archive_bars(s, since)
+                return {
+                    "symbol": symbol,
+                    "currency": ccy,
+                    "warning": None if arch_bars else f"No archived data for {symbol}",
+                    "tracked": tracked(s, symbol),
+                    "saved": bool(arch_bars),
+                    "source": arch_src or "archive",
+                    "bars": arch_bars,
+                }
+
             keep = tracked(s, symbol)
-            warning = _cache(s, symbol, days, fetcher) if keep else None
-            bars = s.scalars(select(PriceBar).where(PriceBar.symbol == symbol, PriceBar.date >= since)
-                             .order_by(PriceBar.date)).all()
+            cache_days = days if days > 0 else 3660
+            warning = _cache(s, symbol, cache_days, fetcher) if keep else None
+            q = select(PriceBar).where(PriceBar.symbol == symbol)
+            if since is not None:
+                q = q.where(PriceBar.date >= since)
+            bars = s.scalars(q.order_by(PriceBar.date)).all()
             out = {"symbol": symbol, "currency": ccy, "warning": warning, "tracked": keep, "saved": keep,
-                   "bars": _bars_json(bars)}
+                   "source": "cache" if bars else "none", "bars": _bars_json(bars)}
             if not keep and not bars and fetch:
                 try:
-                    frame = (fetcher or history.fetch_any)(symbol, since)
+                    fetch_since = since or (date.today() - timedelta(days=3660))
+                    frame = (fetcher or history.fetch_any)(symbol, fetch_since)
                 except Exception as exc:
+                    arch_bars, arch_src = _archive_bars(s, since)
+                    if arch_bars:
+                        out["bars"] = arch_bars
+                        out["source"] = arch_src
+                        out["saved"] = True
+                        out["warning"] = f"Primary source unavailable; served from {arch_src} backup"
+                        return out
                     out["warning"] = f"Could not load {symbol}: {exc}"
                     return out
                 out["currency"] = frame.attrs.get("currency") or ccy
+                out["source"] = frame.attrs.get("source") or ("mfapi" if symbols.namespace(symbol) == "MF" else "yahoo")
                 out["bars"] = [{"date": d.isoformat(), "close": float(r.close), "adj_close": float(r.adj_close)}
                                for d, r in frame.iterrows()]
-                out["saved"] = False
+                out["saved"] = out["source"] in ("amfi_archive", "bse_archive")
+            elif not bars:
+                arch_bars, arch_src = _archive_bars(s, since)
+                if arch_bars:
+                    out["bars"] = arch_bars
+                    out["source"] = arch_src
+                    out["saved"] = True
             return out
 
     return await asyncio.to_thread(run)

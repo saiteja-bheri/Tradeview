@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
+import type { AmfiSchemeMeta, BseInstrumentMeta } from "../api/types";
 import { inr, num, pct, signed, ticker, tone } from "../format";
 import { useStore } from "../state/store";
 import { Empty, EyeIcon, Flash } from "../ui";
@@ -17,10 +18,14 @@ export function StockPanel() {
   const toggleStar = useStore((s) => s.toggleStar);
   const toggleWatch = useStore((s) => s.toggleWatch);
   const [range, setRange] = useState<{ symbol: string; high: number | null; low: number | null; last: number | null } | null>(null);
+  const [amfiMeta, setAmfiMeta] = useState<AmfiSchemeMeta | null>(null);
+  const [bseMeta, setBseMeta] = useState<BseInstrumentMeta | null>(null);
 
   useEffect(() => {
     if (!selected) return;
     let live = true;
+    setAmfiMeta(null);
+    setBseMeta(null);
     api.prices(selected, 365)
       .then((r) => {
         if (!live) return;
@@ -33,6 +38,15 @@ export function StockPanel() {
         });
       })
       .catch(() => live && setRange({ symbol: selected, high: null, low: null, last: null }));
+    if (selected.toUpperCase().startsWith("MF:")) {
+      api.amfiScheme(selected)
+        .then((res) => { if (live) setAmfiMeta(res.meta); })
+        .catch(() => {});
+    } else if (selected.toUpperCase().endsWith(".BO") || selected.toUpperCase().endsWith(".NS")) {
+      api.bseArchive(selected, "equity")
+        .then((res) => { if (live) setBseMeta(res.meta); })
+        .catch(() => {});
+    }
     return () => { live = false; };
   }, [selected]);
 
@@ -102,6 +116,26 @@ export function StockPanel() {
         {row("HIGH", num(r?.high))}
         {row("LOW", num(r?.low))}
       </div>
+
+      {amfiMeta && (
+        <div>
+          <div className="mb-1 text-[10.5px] tracking-widest text-dim">AMFI ARCHIVE</div>
+          {amfiMeta.fund_house && row("AMC", amfiMeta.fund_house)}
+          {amfiMeta.category && row("CATEGORY", amfiMeta.category)}
+          {amfiMeta.isin && row("ISIN", amfiMeta.isin)}
+          {row("ARCHIVED NAVS", `${num(amfiMeta.archived_bars, 0)}${amfiMeta.first_nav_date ? ` (${amfiMeta.first_nav_date}..${amfiMeta.last_nav_date})` : ""}`)}
+        </div>
+      )}
+
+      {bseMeta && (
+        <div>
+          <div className="mb-1 text-[10.5px] tracking-widest text-dim">BSE ARCHIVE BACKUP</div>
+          {row("SCRIP CODE", bseMeta.scrip_code)}
+          {bseMeta.isin && row("ISIN", bseMeta.isin)}
+          {bseMeta.group_code && row("GROUP", bseMeta.group_code)}
+          {row("ARCHIVED BARS", `${num(bseMeta.archived_bars, 0)}${bseMeta.first_seen ? ` (${bseMeta.first_seen}..${bseMeta.last_seen})` : ""}`)}
+        </div>
+      )}
     </div>
   );
 }

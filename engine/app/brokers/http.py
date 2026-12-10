@@ -45,16 +45,28 @@ def _message(raw: bytes) -> str:
     return str(body)[:200]
 
 
-def get_bytes(url: str, headers: dict[str, str] | None = None, timeout: float = 30) -> bytes:
-    request = urllib.request.Request(url, headers=_headers(headers), method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as res:
-            return res.read()
-    except urllib.error.HTTPError as exc:
-        raise BrokerError(_message(exc.read()), status=exc.code) from exc
-    except urllib.error.URLError as exc:
-        host = urllib.parse.urlsplit(url).hostname
-        raise BrokerError(f"Could not reach {host}: {exc.reason}", status=503) from exc
+def get_bytes(url: str, headers: dict[str, str] | None = None, timeout: float = 30,
+              retries: int = 0, backoff: float = 0.75) -> bytes:
+    import time
+
+    last_exc: BrokerError | None = None
+    for attempt in range(max(retries, 0) + 1):
+        request = urllib.request.Request(url, headers=_headers(headers), method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as res:
+                return res.read()
+        except urllib.error.HTTPError as exc:
+            last_exc = BrokerError(_message(exc.read()), status=exc.code)
+            if exc.code not in (429, 500, 502, 503, 504) or attempt >= retries:
+                raise last_exc from exc
+        except urllib.error.URLError as exc:
+            host = urllib.parse.urlsplit(url).hostname
+            last_exc = BrokerError(f"Could not reach {host}: {exc.reason}", status=503)
+            if attempt >= retries:
+                raise last_exc from exc
+        time.sleep(backoff * (2 ** attempt))
+    assert last_exc is not None
+    raise last_exc
 
 
 def call(method: str, url: str, headers: dict[str, str] | None = None,

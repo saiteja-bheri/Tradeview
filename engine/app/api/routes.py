@@ -90,6 +90,10 @@ class SettingsIn(BaseModel):
     risk_free_rate: float | None = None
     display_currency: str | None = None
     insight_frequency: str | None = None
+    beta_mf_nav_compare: bool | None = None
+    archive_auto_sync: bool | None = None
+    archive_auto_days: int | None = None
+    factor_source: Literal["iima", "combined", "upload"] | None = None
 
 
 class ActionIn(BaseModel):
@@ -158,7 +162,9 @@ def _ledger_symbol(raw: str, session: Session | None = None, market: str | None 
             "." in symbol and not symbols.is_indian(symbol))):
         return symbol
     if "." not in symbol:
-        symbol += ".NS"
+        symbol += ".BO" if symbol.isdigit() else ".NS"
+    elif symbol.endswith(".NS") and symbol[:-3].isdigit():
+        symbol = f"{symbol[:-3]}.BO"
     if not _LEDGER_SYMBOL.match(symbol):
         raise HTTPException(status_code=400,
                             detail="Symbol must be an NSE or BSE ticker (RELIANCE, RELIANCE.BO), an "

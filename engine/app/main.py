@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import config
 from app.ai import gemini
+from app.api.archive import router as archive_router
 from app.api.assets import router as assets_router
 from app.api.connections import router as connections_router
 from app.api.news import router as news_router
@@ -21,8 +22,12 @@ from app.api.routes import router
 from app.brokers.registry import PRICE_SOURCE_KEY, FeedContext, build_sources
 from sqlalchemy import select
 
+from app.db.market_archive import make_archive_sessionmaker
 from app.db.models import Instrument, Setting, make_sessionmaker
+from app.market import archive_reader
+from app.market.ingest_service import ArchiveIngestManager
 from app.market.live import Feed, LiveHub
+from app.market.scheduler import ArchiveScheduler
 from app.secrets import MemoryStore, StoreFactory, TokenStore, memory_stores
 from app.ws.routes import router as ws_router
 
@@ -140,14 +145,38 @@ def create_app(
     gemini_store: TokenStore | None = None,
     memo_generator: Callable[..., str] | None = None,
     store_factory: StoreFactory | None = None,
+    archive_db_url: str | None = None,
+    archive_fetcher=None,
+    enable_archive_scheduler: bool | None = None,
 ) -> FastAPI:
     """`feed_factory` builds the price feed from the configured sources and the
     saved price-source preference; it runs again whenever either changes.
     `feed` is a fixed feed for tests. `store_factory` makes the credential
-    stores for broker fields (the OS keychain in production, memory in tests)."""
+    stores for broker fields (the OS keychain in production, memory in tests).
+    `archive_db_url` points to the separate market_archive.sqlite3 database."""
     store = token_store or MemoryStore()
     factory = feed_factory or (lambda _ctx: feed)
     sessionmaker = make_sessionmaker(db_url or config.database_url())
+
+    # Separate market archive DB (backup / backtesting — untouched by ledger reset).
+    # In tests where db_url is explicitly passed without archive_db_url, use an
+    # isolated in-memory archive DB and disable background auto-sync unless asked.
+    if archive_db_url is None:
+        if db_url is not None:
+            resolved_archive_url = "sqlite:///:memory:"
+            sched_enabled = bool(enable_archive_scheduler) if enable_archive_scheduler is not None else False
+        else:
+            resolved_archive_url = config.market_archive_url()
+            sched_enabled = True if enable_archive_scheduler is None else bool(enable_archive_scheduler)
+    else:
+        resolved_archive_url = archive_db_url
+        sched_enabled = False if enable_archive_scheduler is None else bool(enable_archive_scheduler)
+
+    archive_sessionmaker = make_archive_sessionmaker(resolved_archive_url)
+    archive_reader.set_default_archive_sessionmaker(archive_sessionmaker)
+    ingest_manager = ArchiveIngestManager(archive_sessionmaker, fetcher=archive_fetcher)
+    archive_scheduler = ArchiveScheduler(sessionmaker, ingest_manager) if sched_enabled else None
+
     def isin_of() -> dict[str, str]:
         with sessionmaker() as session:
             return {i.symbol: i.isin for i in session.scalars(select(Instrument)) if i.isin}
@@ -164,12 +193,20 @@ def create_app(
     async def lifespan(app: FastAPI):
         if app.state.hub:
             await app.state.hub.start()
+        if app.state.archive_scheduler:
+            await app.state.archive_scheduler.start()
         yield
+        if app.state.archive_scheduler:
+            await app.state.archive_scheduler.stop()
         if app.state.hub:
             await app.state.hub.stop()
 
     app = FastAPI(title="Quant Terminal Engine", version="0.5.0", lifespan=lifespan)
     app.state.sessionmaker = sessionmaker
+    app.state.archive_sessionmaker = archive_sessionmaker
+    app.state.archive_db_path = resolved_archive_url.removeprefix("sqlite:///")
+    app.state.ingest_manager = ingest_manager
+    app.state.archive_scheduler = archive_scheduler
     app.state.token = token if token is not None else config.token()
     app.state.token_store = store
     app.state.sources = sources
@@ -196,6 +233,7 @@ def create_app(
         return {"status": "ok", "version": app.version}
 
     app.include_router(router)
+    app.include_router(archive_router)
     app.include_router(connections_router)
     app.include_router(assets_router)
     app.include_router(watch_router)

@@ -1,4 +1,4 @@
-import type { DemergerInput, FactorAnalysis, FactorSource, FactorUpload, MarketsOverview, MoversUniverse, OptimizeRequest, Rolling, PortfolioCash, Timeline, NewsSource, EverythingPreview, EverythingResult, ProjectionResult, WealthInput, WealthItemRow, WealthOverview, NewsFeed, ImportFormats, ImportPreview, StressResult, ActionReview, CacheStatus, OptimizerResult, WatchItem, AssetClass, BenchmarkOption, Bond, BondInput, BseSyncResult, ConnectionsState, CorporateAction, TradeInput, ImportResult, InsightState, Memo, LiveSnapshot, Portfolio, PriceSource, SearchResponse, Settings, SourceId, SyncResult, Trade } from "./types";
+import type { AmfiSchemeListResponse, AmfiSchemeMeta, ArchiveProgress, ArchiveStatus, BseInstrumentMeta, CompareResponse, DemergerInput, FactorAnalysis, FactorSource, FactorUpload, MarketsOverview, MoversUniverse, OptimizeRequest, Rolling, PortfolioCash, Timeline, NewsSource, EverythingPreview, EverythingResult, ProjectionResult, WealthInput, WealthItemRow, WealthOverview, NewsFeed, ImportFormats, ImportPreview, StressResult, ActionReview, CacheStatus, OptimizerResult, WatchItem, AssetClass, BenchmarkOption, Bond, BondInput, BseSyncResult, ConnectionsState, CorporateAction, TradeInput, ImportResult, InsightState, Memo, LiveSnapshot, Portfolio, PriceSource, SearchResponse, Settings, SourceId, SyncResult, Trade } from "./types";
 
 declare global {
   interface Window {
@@ -134,10 +134,57 @@ export const api = {
   cache: () => call<CacheStatus>("/api/cache"),
   marketsOverview: (universe: MoversUniverse, window: 21 | 63 | 252) =>
     call<MarketsOverview>(`/api/markets/overview?universe=${universe}&window=${window}`),
-  prices: (symbol: string, days = 730, fetch = false) =>
-    call<{ symbol: string; currency: string; warning: string | null; tracked: boolean; saved: boolean;
+  prices: (symbol: string, days = 0, fetch = false, source: "auto" | "archive" = "auto") =>
+    call<{ symbol: string; currency: string; warning: string | null; tracked: boolean; saved: boolean; source?: string;
            bars: { date: string; close: number; adj_close: number }[] }>(
-      `/api/prices/${encodeURIComponent(symbol)}?days=${days}&fetch=${fetch}`),
+      `/api/prices/${encodeURIComponent(symbol)}?days=${days}&fetch=${fetch}&source=${source}`),
+  archiveStatus: () => call<ArchiveStatus>("/api/archive/status"),
+  syncArchive: (body: { mode?: "latest" | "90d"; sources?: ("bse" | "amfi")[]; segments?: string[]; include_amfi_history?: boolean; days?: number } = {}) =>
+    json<{ started: boolean; reason?: string; progress: ArchiveProgress }>("POST", "/api/archive/sync", body),
+  startBackfill: (body: { start_date: string; end_date?: string; sources?: ("bse" | "amfi")[]; segments?: string[]; include_amfi_history?: boolean; force?: boolean }) =>
+    json<{ started: boolean; reason?: string; progress: ArchiveProgress }>("POST", "/api/archive/backfill", body),
+  stopBackfill: () => call<{ stopping: boolean; progress: ArchiveProgress }>("/api/archive/backfill/stop", { method: "POST" }),
+  uploadArchive: (file: File, source: "bse" | "amfi", segment = "equity", tradeDate?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("source", source);
+    form.append("segment", segment);
+    if (tradeDate) form.append("trade_date", tradeDate);
+    return call<Record<string, unknown>>("/api/archive/upload", { method: "POST", body: form });
+  },
+  compareSeries: (symbols: string[], opts: { days?: number; start?: string; end?: string; normalize?: "pct" | "base100" | "raw"; fetch?: boolean } = {}) => {
+    const q = new URLSearchParams({
+      symbols: symbols.join(","),
+      days: String(opts.days ?? 0),
+      normalize: opts.normalize ?? "pct",
+      fetch: String(opts.fetch ?? true),
+    });
+    if (opts.start) q.set("start", opts.start);
+    if (opts.end) q.set("end", opts.end);
+    return call<CompareResponse>(`/api/archive/compare?${q}`);
+  },
+  amfiSchemes: (opts: { q?: string; fund_house?: string; scheme_type?: string; limit?: number; offset?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.q) q.set("q", opts.q);
+    if (opts.fund_house) q.set("fund_house", opts.fund_house);
+    if (opts.scheme_type) q.set("scheme_type", opts.scheme_type);
+    q.set("limit", String(opts.limit ?? 50));
+    q.set("offset", String(opts.offset ?? 0));
+    return call<AmfiSchemeListResponse>(`/api/archive/mf?${q}`);
+  },
+  amfiScheme: (schemeCode: string) =>
+    call<{ meta: AmfiSchemeMeta | null; bars: { date: string; close: number }[] }>(
+      `/api/archive/mf/${encodeURIComponent(schemeCode)}`),
+  amfiSchemeCsv: async (schemeCode: string) => {
+    const headers = new Headers();
+    if (TOKEN) headers.set("X-QT-Token", TOKEN);
+    const res = await fetch(`${BASE}/api/archive/mf/${encodeURIComponent(schemeCode)}?format=csv`, { headers });
+    if (!res.ok) throw new Error("Could not download AMFI NAV CSV");
+    return res.blob();
+  },
+  bseArchive: (symbol: string, segment = "equity") =>
+    call<{ meta: BseInstrumentMeta | null; bars: { date: string; close: number }[] }>(
+      `/api/archive/bse/${encodeURIComponent(symbol)}?segment=${encodeURIComponent(segment)}`),
   pricesCsv: async (symbol: string) => {
     const headers = new Headers();
     if (TOKEN) headers.set("X-QT-Token", TOKEN);

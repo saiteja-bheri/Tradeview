@@ -5,7 +5,7 @@ import { useStore } from "../state/store";
 import { Empty } from "../ui";
 import { PriceChart } from "./PriceChart";
 
-type Source = "yahoo" | "tradingview";
+type Source = "yahoo" | "archive" | "tradingview";
 
 /** Price chart for the selected symbol.
  *  * YAHOO: interactive chart of daily closes (pan, zoom, pick any date window).
@@ -52,6 +52,10 @@ export function ChartPane() {
     </button>
   );
 
+  const isMf = !!selected && selected.toUpperCase().startsWith("MF:");
+  const isBse = !!selected && selected.toUpperCase().endsWith(".BO");
+  const canArchive = isMf || nse || isBse;
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-1 text-[10px] tracking-widest text-dim">
@@ -60,19 +64,24 @@ export function ChartPane() {
             ? bse
               ? <>TRADINGVIEW · {bse} · <span className="text-amber">BSE LISTING (TRADINGVIEW HAS NO NSE DATA)</span></>
               : `TRADINGVIEW · ${tv}`
-            : `YAHOO FINANCE · ${ticker(selected)}${nse ? " · NSE" : ""}`}
+            : source === "archive"
+              ? `${isMf ? "AMFI NAV SQL ARCHIVE" : "BSE BHAVCOPY SQL ARCHIVE"} · ${ticker(selected)}`
+              : isMf
+                ? `AMFI MUTUAL FUND · ${ticker(selected)}`
+                : `DAILY CHART · ${ticker(selected)}${nse ? " · NSE" : isBse ? " · BSE" : ""}`}
         </span>
-        {tvShown && (
+        {(tvShown || canArchive) && (
           <span className="flex shrink-0">
-            {tab("yahoo", bse ? "NSE · YAHOO" : "YAHOO")}
-            {tab("tradingview", bse ? "BSE · TRADINGVIEW" : "TRADINGVIEW")}
+            {tab("yahoo", bse ? "NSE · YAHOO" : isMf ? "AUTO" : "YAHOO")}
+            {canArchive && tab("archive", isMf ? "AMFI SQL" : "BHAVCOPY SQL")}
+            {tvShown && tab("tradingview", bse ? "BSE · TRADINGVIEW" : "TRADINGVIEW")}
           </span>
         )}
       </div>
       <div className="min-h-0 flex-1">
         {source === "tradingview" && tvShown
           ? <TradingView key={tvShown} symbol={tvShown} />
-          : <PriceChart key={selected} symbol={selected} />}
+          : <PriceChart key={`${selected}:${source}`} symbol={selected} dataSource={source === "archive" ? "archive" : "auto"} />}
       </div>
     </div>
   );

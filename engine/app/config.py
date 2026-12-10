@@ -26,6 +26,14 @@ DEFAULT_SETTINGS: dict[str, float | int | str] = {
     # How often a new AI memo may be generated: "hourly" or "daily". Asking again
     # sooner returns the latest memo without calling Gemini (no tokens spent).
     "insight_frequency": "hourly",
+    # Beta feature: allow overlaying Mutual Fund NAVs alongside equity charts.
+    "beta_mf_nav_compare": False,
+    # Background archive auto-sync keeps the latest N days (default 90) of BSE
+    # Bhavcopy (all segments) and AMFI NAVs archived locally as backup/backtesting store.
+    "archive_auto_sync": True,
+    "archive_auto_days": 90,
+    # Preferred data source for the Four-Factor (Fama-French / Carhart) model.
+    "factor_source": "iima",
 }
 
 INSIGHT_WINDOWS = {"hourly": 3600, "daily": 86400}
@@ -77,6 +85,17 @@ def data_dir() -> Path:
 
 def database_url() -> str:
     return f"sqlite:///{(data_dir() / 'ledger.sqlite3').as_posix()}"
+
+
+def market_archive_url() -> str:
+    """Separate SQLite archive for BSE Bhavcopy & AMFI NAV history (backup/backtesting)."""
+    return f"sqlite:///{(data_dir() / 'market_archive.sqlite3').as_posix()}"
+
+
+def raw_archive_dir() -> Path:
+    path = data_dir() / "raw_archives"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def host() -> str:
