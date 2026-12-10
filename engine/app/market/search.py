@@ -134,6 +134,20 @@ def search(session: Session, query: str, limit: int = 10, lookup: Lookup | None 
         elif not known["name"]:
             known["name"] = item["name"]
 
+    # Backup local BSE archive search when Yahoo is offline or for BSE scrip/ISIN queries
+    if market in ("", "ALL", "INDIA") and (not online or len(merged) < limit):
+        from app.market import archive_reader
+
+        arch_sm = archive_reader.get_default_archive_sessionmaker()
+        if arch_sm is not None:
+            try:
+                with arch_sm() as arch:
+                    for item in archive_reader.search_bse_instruments(arch, query, limit=limit):
+                        if item["symbol"] not in merged:
+                            merged[item["symbol"]] = {**item, **markets.describe(item["symbol"])}
+            except Exception:
+                pass
+
     # stable sort keeps Yahoo's own relevance order inside each tier
     stocks = sorted(merged.values(), key=lambda item: _rank(query, item))
     if market not in ("", "ALL"):

@@ -10,6 +10,10 @@ export interface Settings {
   risk_free_rate: number;
   display_currency: string;
   insight_frequency: "hourly" | "daily";
+  beta_mf_nav_compare?: boolean;
+  archive_auto_sync?: boolean;
+  archive_auto_days?: number;
+  factor_source?: FactorSource;
 }
 
 export interface Holding {
@@ -682,4 +686,156 @@ export interface FactorUpload {
   units: "percent" | "decimal";
   warnings: string[];
   uploaded: string;
+}
+
+export interface ArchiveSegmentStat {
+  segment: string;
+  label: string;
+  rows: number;
+  dates: number;
+  zero_trade_days?: number;
+  first_date: string | null;
+  last_date: string | null;
+}
+
+export interface ArchiveProgress {
+  running: boolean;
+  kind: string | null;
+  run_id: number | null;
+  sources: string[];
+  segments: string[];
+  start_date: string | null;
+  end_date: string | null;
+  items_total: number;
+  items_done: number;
+  rows_inserted: number;
+  current_task: string;
+  started_at: string | null;
+  finished_at: string | null;
+  last_error: string | null;
+}
+
+export interface ArchiveRun {
+  id: number;
+  kind: string;
+  sources: string[];
+  start_date: string | null;
+  end_date: string | null;
+  status: string;
+  items_total: number;
+  items_done: number;
+  rows_inserted: number;
+  errors: string[];
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface AmfiTypeStat {
+  scheme_type: string;
+  schemes: number;
+  nav_rows: number;
+  first_date: string | null;
+  last_date: string | null;
+}
+
+export interface AmfiCategoryStat {
+  category: string;
+  schemes: number;
+  nav_rows: number;
+  last_date: string | null;
+}
+
+export interface AmfiAmcStat {
+  fund_house: string;
+  schemes: number;
+  nav_rows: number;
+  last_date: string | null;
+}
+
+export interface AmfiSchemeListItem {
+  symbol: string;
+  scheme_code: string;
+  name: string;
+  fund_house: string;
+  scheme_type: string;
+  category: string;
+  isin: string;
+  first_nav_date: string | null;
+  last_nav_date: string | null;
+  latest_nav: number | null;
+  archived_bars: number;
+}
+
+export interface AmfiSchemeListResponse {
+  total: number;
+  items: AmfiSchemeListItem[];
+}
+
+export interface ArchiveStatus {
+  database: string;
+  size_bytes: number;
+  bse: {
+    total_rows: number;
+    instruments: number;
+    segments: ArchiveSegmentStat[];
+  };
+  amfi: {
+    total_nav_rows: number;
+    schemes: number;
+    amcs: number;
+    first_date: string | null;
+    last_date: string | null;
+    by_type?: AmfiTypeStat[];
+    top_categories?: AmfiCategoryStat[];
+    by_amc?: AmfiAmcStat[];
+  };
+  calendar_errors: number;
+  recent_runs: ArchiveRun[];
+  progress: ArchiveProgress;
+  auto_sync: { enabled: boolean; days: number };
+  segments_meta: { id: string; label: string }[];
+}
+
+export interface CompareSeriesItem {
+  symbol: string;
+  name: string;
+  asset_class: AssetClass;
+  source: string;
+  bars: { date: string; value: number; close: number }[];
+}
+
+export interface CompareResponse {
+  normalize: "pct" | "base100" | "raw";
+  series: CompareSeriesItem[];
+}
+
+export interface AmfiSchemeMeta {
+  symbol: string;
+  scheme_code: string;
+  name: string;
+  fund_house: string;
+  mf_id: string;
+  scheme_type: string;
+  category: string;
+  isin: string;
+  isin_growth: string;
+  isin_reinv: string;
+  first_nav_date: string | null;
+  last_nav_date: string | null;
+  latest_nav: number | null;
+  archived_bars: number;
+}
+
+export interface BseInstrumentMeta {
+  segment: string;
+  scrip_code: string;
+  symbol: string;
+  ticker: string;
+  isin: string;
+  name: string;
+  group_code: string;
+  instrument_type: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  archived_bars: number;
 }

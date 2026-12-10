@@ -11,7 +11,6 @@ const WINDOWS: { value: Window; label: string }[] = [{ value: 252, label: "1Y" }
 const SOURCES: { value: FactorSource; label: string }[] = [
   { value: "iima", label: "IIM A" }, { value: "combined", label: "IIM A + MY FILE" }, { value: "upload", label: "MY FILE" },
 ];
-const FORMAT = "Daily CSV or Excel: Date, MF (or Mkt-RF), SMB, HML, WML (or MOM/UMD), RF — percent or decimal returns";
 const SIG = 2;   // |t| at or above this counts as a clear tilt (about 95% confidence)
 
 const FACTORS: { key: Key; label: string; what: string }[] = [
@@ -47,12 +46,14 @@ export function FactorsPane() {
   const [data, setData] = useState<FactorAnalysis | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [source, setSource] = useState<FactorSource>("iima");
+  const savedSource = useStore((s) => (s.portfolio?.params?.factor_source ?? "iima") as FactorSource);
+  const setParam = useStore((s) => s.setParam);
+  const openSettings = useStore((s) => s.openSettings);
   const [upload, setUpload] = useState<FactorUpload | null>(null);
-  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
   const ledgerKey = useStore((s) => s.portfolio?.holdings.map((h) => `${h.symbol}:${h.quantity}`).join(",") ?? "");
   const seq = useRef(0);
+
+  const source: FactorSource = upload ? savedSource : "iima";
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
@@ -67,60 +68,37 @@ export function FactorsPane() {
     }
   }, [window, source]);
 
+  useEffect(() => { api.factorUpload().then(setUpload).catch(() => {}); }, [savedSource]);
   useEffect(() => { load(); }, [load, ledgerKey]);
-  useEffect(() => { api.factorUpload().then(setUpload).catch(() => {}); }, []);
-
-  const onFile = async (file: File | undefined) => {
-    if (!file) return;
-    setUploadMsg("Checking the file…");
-    try {
-      const info = await api.uploadFactors(file);
-      setUpload(info);
-      setUploadMsg(`Loaded ${info.rows} days (${info.units}). ${info.warnings.join(" ")}`.trim());
-      setSource("combined");
-    } catch (e) {
-      setUploadMsg((e as Error).message);
-    } finally {
-      if (fileRef.current) fileRef.current.value = "";
-    }
-  };
-
-  const removeFile = async () => {
-    await api.removeFactorUpload().catch(() => {});
-    setUpload(null);
-    setUploadMsg(null);
-    setSource("iima");
-  };
 
   const head = (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
       <div className="text-[10.5px] tracking-widest text-dim">FOUR-FACTOR ANALYSIS · CARHART · INDIA</div>
       <div className="flex flex-wrap items-center gap-2">
-        {upload && <Seg<FactorSource> label="DATA" value={source} options={SOURCES} onChange={setSource} />}
+        {upload && <Seg<FactorSource> label="DATA" value={source} options={SOURCES} onChange={(v) => setParam({ factor_source: v })} />}
         <Seg<Window> label="WINDOW" value={window} options={WINDOWS} onChange={setWindow} />
       </div>
     </div>
   );
 
   const uploadBar = (
-    <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2 text-[10.5px] text-dim" style={{ fontFamily: "var(--font-sans)" }}>
-      <input ref={fileRef} type="file" accept=".csv,.txt,.xlsx,.xls" className="hidden"
-             aria-label="Factor file" onChange={(e) => onFile(e.target.files?.[0])} />
-      <button type="button" onClick={() => fileRef.current?.click()}
-              className="rounded-sm border border-line px-2 py-1 font-mono text-[10.5px] text-ink hover:bg-raise">
-        {upload ? "REPLACE FACTOR FILE" : "UPLOAD FACTOR FILE"}
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2 text-[10.5px] text-dim" style={{ fontFamily: "var(--font-sans)" }}>
+      <span>
+        {upload ? (
+          <>
+            Factor file: <span className="text-ink">{upload.name}</span> · {upload.rows} days · {upload.from} → {upload.to}
+          </>
+        ) : (
+          "Using IIM Ahmedabad four-factor data."
+        )}
+      </span>
+      <button
+        type="button"
+        onClick={() => openSettings("data")}
+        className="rounded-sm border border-line px-2 py-1 font-mono text-[10.5px] text-accent hover:border-accent hover:bg-raise"
+      >
+        MANAGE FACTOR FILE IN SETTINGS →
       </button>
-      {upload ? (
-        <>
-          <span>
-            <span className="text-ink">{upload.name}</span> · {upload.rows} days · {upload.from} → {upload.to}
-          </span>
-          <button type="button" onClick={removeFile} className="underline hover:text-ink">remove</button>
-        </>
-      ) : (
-        <span>Have newer or your own factor data? {FORMAT}.</span>
-      )}
-      {uploadMsg && <span className="basis-full text-amber">{uploadMsg}</span>}
     </div>
   );
 

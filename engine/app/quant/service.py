@@ -36,12 +36,20 @@ def _f(x) -> float | None:
     return x if math.isfinite(x) else None
 
 
+def _coerce_setting(default, raw):
+    if isinstance(default, bool):
+        if isinstance(raw, bool):
+            return raw
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+    return type(default)(raw)
+
+
 def get_settings(session: Session) -> dict:
     out = dict(DEFAULT_SETTINGS)
     for key, default in DEFAULT_SETTINGS.items():
         row = session.get(Setting, key)
         if row is not None:
-            out[key] = type(default)(row.value)
+            out[key] = _coerce_setting(default, row.value)
     if not out["benchmark_name"]:
         out["benchmark_name"] = BENCHMARK_NAMES.get(out["benchmark"], out["benchmark"])
     return out
@@ -52,7 +60,7 @@ def validate_settings(values: dict) -> dict:
     for key, value in values.items():
         if key not in DEFAULT_SETTINGS or value is None:
             continue
-        value = type(DEFAULT_SETTINGS[key])(value)
+        value = _coerce_setting(DEFAULT_SETTINGS[key], value)
         if key == "benchmark":
             value = value.strip().upper()
             if not _SYMBOL.match(value):
@@ -77,6 +85,10 @@ def validate_settings(values: dict) -> dict:
             raise ValueError("insight_frequency must be hourly or daily")
         if key == "risk_free_rate" and not 0 <= value < 1:
             raise ValueError("risk_free_rate is an annual fraction, e.g. 0.065")
+        if key == "archive_auto_days" and not 1 <= value <= 90:
+            raise ValueError("archive_auto_days must be between 1 and 90")
+        if key == "factor_source" and value not in ("iima", "combined", "upload"):
+            raise ValueError("factor_source must be iima, combined or upload")
         clean[key] = value
     # A new benchmark without a name must not keep the previous benchmark's name.
     if "benchmark" in clean and not clean.get("benchmark_name"):
@@ -340,6 +352,30 @@ def inr_prices(session: Session, cols: list[str], quotes: dict | None = None,
     return close, adj, local_close, rates, used
 
 
+def _overlap_bottleneck(adj: pd.DataFrame, cols: list[str]) -> str:
+    """Identifies the symbol(s) with the shortest history / latest start date
+    capping the overlapping return window, so warnings explain *which* holding
+    is limiting the portfolio's risk lookback."""
+    stats: list[tuple[date, int, str, date]] = []
+    for s in dict.fromkeys(cols):
+        if s not in adj.columns:
+            continue
+        ser = adj[s].dropna()
+        if ser.empty:
+            continue
+        stats.append((ser.index.min(), len(ser), s, ser.index.max()))
+    if not stats:
+        return ""
+    # Latest start date (or fewest bars on tie) is what trims the overlap window.
+    stats.sort(key=lambda t: (t[0], -t[1]), reverse=True)
+    worst_start, worst_n, worst_sym, worst_end = stats[0]
+    parts = [f"{worst_sym}: {worst_n} bars ({worst_start.isoformat()}..{worst_end.isoformat()})"]
+    for st_d, n, sym, end_d in stats[1:3]:
+        if st_d == worst_start or n <= worst_n + 2:
+            parts.append(f"{sym}: {n} bars ({st_d.isoformat()}..{end_d.isoformat()})")
+    return f" — limited by {', '.join(parts)}"
+
+
 def cov_lookback(params: dict) -> int:
     return int(params.get("cov_lookback_days") or 0) or int(params["lookback_days"])
 
@@ -486,17 +522,19 @@ def _compute(session: Session, overrides: dict | None = None, *, refresh: bool =
     result["observations"] = len(rets)
     result["live"] = bool(live_used and len(rets) and rets.index.max() == date.today())
 
-    _covariance(result, warnings, all_rets[priced].tail(cov_days), int(params["cov_horizon_days"]), cov_days)
+    bottleneck = _overlap_bottleneck(adj, cols)
+    _covariance(result, warnings, all_rets[priced].tail(cov_days), int(params["cov_horizon_days"]), cov_days,
+                bottleneck=bottleneck)
 
     need = min(MIN_OBSERVATIONS, lookback)
     if need <= len(rets) < lookback:
         warnings.append(
             f"Lookback is {lookback} trading days but only {len(rets)} overlapping daily returns "
-            "exist for these holdings and the benchmark; metrics use what is available"
+            f"exist for these holdings and the benchmark{bottleneck}; metrics use what is available"
         )
     if len(rets) < need:
         warnings.append(
-            f"Only {len(rets)} overlapping daily returns; need {need} for risk metrics"
+            f"Only {len(rets)} overlapping daily returns; need {need} for risk metrics{bottleneck}"
         )
         return result
 
@@ -611,8 +649,9 @@ def rolling(session: Session, window: int, span: int | None = None, quotes: dict
     cols = priced + ([benchmark] if has_bench else [])
     rets = qm.aligned_returns(adj, cols, benchmark if has_bench else None).tail(span + window - 1)
     if len(rets) < window + 1:
+        bottleneck = _overlap_bottleneck(adj, cols)
         out["warnings"].append(f"Only {len(rets)} overlapping daily returns; a {window}-day window needs "
-                               f"at least {window + 1}")
+                               f"at least {window + 1}{bottleneck}")
         return out
     rp = pd.Series(rets[priced].to_numpy() @ w, index=rets.index)
     frame = qm.rolling_metrics(rp, rets[benchmark] if has_bench else None, rf, window)
@@ -625,7 +664,7 @@ def rolling(session: Session, window: int, span: int | None = None, quotes: dict
     return out
 
 
-def _covariance(result: dict, warnings: list[str], rets, h: int, window: int) -> None:
+def _covariance(result: dict, warnings: list[str], rets, h: int, window: int, *, bottleneck: str = "") -> None:
     """Covariance of compounded h-day returns over the last `window` daily
     returns (overlapping windows, so every day is used). Long horizons on a
     short window have few independent periods; that is reported, not hidden."""
@@ -635,7 +674,7 @@ def _covariance(result: dict, warnings: list[str], rets, h: int, window: int) ->
     period = qm.horizon_returns(rets.to_numpy(), h)
     if len(period) < MIN_OBSERVATIONS:
         warnings.append(f"Not enough history for a {h}-day covariance matrix: {len(period)} overlapping "
-                        f"{h}-day returns in {len(rets)} days, need {MIN_OBSERVATIONS}. "
+                        f"{h}-day returns in {len(rets)} days, need {MIN_OBSERVATIONS}{bottleneck}. "
                         "Pick a longer covariance window or a shorter horizon")
         return
     independent = len(rets) // h

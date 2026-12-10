@@ -42,9 +42,28 @@ def fetch(symbol: str, start: date) -> pd.DataFrame:
     return out
 
 
-def fetch_any(symbol: str, start: date) -> pd.DataFrame:
+def _merge_backup(primary: pd.DataFrame, backup: pd.DataFrame) -> pd.DataFrame:
+    """Combines primary (Yahoo/mfapi) bars with local archive (BSE Bhavcopy / AMFI) bars.
+    Primary rows win on overlapping dates; any missing older, gap, or newer dates
+    from the archive are stitched in cleanly."""
+    if backup.empty:
+        return primary
+    if primary.empty:
+        return backup
+    missing = backup.index.difference(primary.index)
+    if missing.empty:
+        return primary
+    merged = pd.concat([primary, backup.loc[missing]]).sort_index()
+    merged.attrs = dict(primary.attrs)
+    merged.attrs["source"] = f"{primary.attrs.get('source', 'yahoo')}+{backup.attrs.get('source', 'archive')}"
+    return merged
+
+
+def fetch_any(symbol: str, start: date, *, isin: str = "", scrip_code: str = "") -> pd.DataFrame:
     """Routes a symbol to its source: AMFI NAVs for MF:, INR-converted futures
-    for CMDTY:, Yahoo for everything else (stocks, ETFs, indices, SGBs)."""
+    for CMDTY:, Yahoo for everything else (stocks, ETFs, indices, SGBs).
+    For Indian equities, merges any missing dates (older history, gaps, or latest EOD)
+    from the local BSE Bhavcopy SQL archive (`market_archive.sqlite3`) when available."""
     ns = symbols.namespace(symbol)
     if ns == "MF":
         from app.market import mutual_funds
@@ -54,7 +73,68 @@ def fetch_any(symbol: str, start: date) -> pd.DataFrame:
         from app.market import commodities
 
         return commodities.fetch(symbol, start)
-    return fetch(symbol, start)
+
+    # Build ordered Yahoo Finance candidates for Indian symbols:
+    #  * Numeric .NS (e.g. 531540.NS) -> retry 531540.BO (BSE scrip code).
+    #  * .BO (e.g. MRPL.BO) -> if Yahoo returns empty or truncated history
+    #    (missing >30 days from `start`), also try the dual-listed .NS ticker
+    #    (or resolve numeric BSE scrip code -> ticker via bse_instruments) and
+    #    keep whichever series has fuller history.
+    base, exch = symbols.split(symbol)
+    primary_exc: Exception | None = None
+    best = pd.DataFrame(columns=["close", "adj_close", "dividend", "split"])
+
+    def _try_yahoo(cand: str) -> pd.DataFrame:
+        nonlocal primary_exc
+        try:
+            return fetch(cand, start)
+        except Exception as exc:
+            primary_exc = exc
+            return pd.DataFrame(columns=["close", "adj_close", "dividend", "split"])
+
+    best = _try_yahoo(symbol)
+    short_history = best.empty or (best.index.min() > start + timedelta(days=30))
+
+    if short_history and exch in ("NSE", "BSE"):
+        alt_candidates: list[str] = []
+        if exch == "NSE" and base.isdigit():
+            alt_candidates.append(f"{base}.BO")
+        elif exch == "BSE":
+            if not base.isdigit():
+                alt_candidates.append(f"{base}.NS")
+            else:
+                from app.market import archive_reader
+
+                sm = archive_reader.get_default_archive_sessionmaker()
+                if sm is not None:
+                    with sm() as arch:
+                        info = archive_reader.bse_instrument_info(arch, symbol, isin=isin, scrip_code=scrip_code)
+                    if info and info.get("ticker") and not str(info["ticker"]).isdigit():
+                        alt_candidates.append(f"{info['ticker']}.NS")
+
+        for cand in alt_candidates:
+            alt = _try_yahoo(cand)
+            if len(alt) > len(best):
+                best = alt
+
+    # Check local BSE Bhavcopy SQL archive and stitch in any dates Yahoo missed
+    # (or use Bhavcopy completely when Yahoo is unavailable/empty).
+    if symbols.is_indian(symbol):
+        from app.market import archive_reader
+
+        sm = archive_reader.get_default_archive_sessionmaker()
+        if sm is not None:
+            with sm() as arch:
+                backup = archive_reader.bse_equity_frame(
+                    arch, symbol, isin=isin, scrip_code=scrip_code, start=start,
+                )
+            best = _merge_backup(best, backup)
+
+    if not best.empty:
+        return best
+    if primary_exc is not None:
+        raise primary_exc
+    return best
 
 
 def _refresh_bond(session: Session, symbol: str, start: date) -> int:
@@ -154,7 +234,13 @@ def refresh_symbol(
             session.commit()
             return 0
 
-    fetch = fetcher or fetch_any
+    if fetcher is not None:
+        fetch = fetcher
+    else:
+        inst_row = session.get(Instrument, symbol)
+        isin_val = inst_row.isin if inst_row else ""
+        scrip_val = inst_row.scrip_code if inst_row else ""
+        fetch = lambda s, st: fetch_any(s, st, isin=isin_val, scrip_code=scrip_val)
     with_actions = with_actions and symbols.namespace(symbol) is None
     incremental = bool(covered) and not force and covered[0] <= start + timedelta(days=7)
     frame = None
